@@ -38,13 +38,17 @@ def ask(path, **settings):
             return json.load(f)
 
 
-def pictures(path, size):
+def pictures(path):
     """Every frame, with the colours it was saved with. OpenCV's own reader darkens them, by more on ARM processors."""
+    import cv2
     import numpy as np
     import surface
+    video = cv2.VideoCapture(path)
+    width, height = int(video.get(cv2.CAP_PROP_FRAME_WIDTH)), int(video.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    video.release()
     raw = subprocess.run([surface.ffmpeg(), "-v", "error", "-i", path, *surface.EXACT, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
                          capture_output=True, check=True).stdout
-    return list(np.frombuffer(raw, np.uint8).reshape(-1, size[1], size[0], 3))
+    return list(np.frombuffer(raw, np.uint8).reshape(-1, height, width, 3))
 
 
 class ReplaceSurface(unittest.TestCase):
@@ -109,7 +113,7 @@ class ReplaceSurface(unittest.TestCase):
             self.assertEqual(os.listdir(out.name), [])
             return reply["error"]["data"], None
         video = reply["result"]["outputs"]["video"]
-        return video, pictures(video["path"], self.SIZE)
+        return video, pictures(video["path"])
 
     def test_artwork_covers_the_sign_and_stays_behind_people(self):
         import cv2
@@ -354,7 +358,7 @@ class RemoveObject(unittest.TestCase):
             return reply["error"]["data"], []
         self.assertEqual(os.listdir(out.name), ["video.mp4"])
         result = reply["result"]["outputs"]["video"]
-        return result, pictures(result["path"], (result["props"]["width"], result["props"]["height"]))
+        return result, pictures(result["path"])
 
     def test_the_real_background_comes_back(self):
         video, empty, where, box = self.shot("walk.avi")
