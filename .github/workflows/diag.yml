@@ -1,33 +1,22 @@
-name: ARM check
+name: Windows new user
 on: { push: { branches: [cw/diag-macos] } }
 permissions: { contents: read }
 jobs:
-  look:
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04-arm, macos-latest], tool: [ffmpeg, opencv, robust-video-matting] } }
-    name: ${{ matrix.tool }} (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    env: { PYTHONUTF8: "1", PYTHONUNBUFFERED: "1" }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - run: bin/cw search blur >/dev/null; bin/cw add ${{ matrix.tool }}
-      - run: .cw/envs/${{ matrix.tool }}/bin/python -I -X utf8 providers/${{ matrix.tool }}/tests/test_adapter.py
   install:
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, windows-latest] } }
-    name: new user with npx (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 15
     env: { DISABLE_TELEMETRY: "1" }
-    defaults: { run: { shell: bash } }
     steps:
-      - run: |
-          mkdir project && cd project
-          npx --yes skills add imagine-art/CreativeWorkshop-for-Agents --skill creative-workshop --agent claude-code codex --yes
-          f=$(find -L . -name SKILL.md | head -1); echo "skill: $f, updates itself: $(grep -c 'cw-sync' "$f")"
-          awk '/^```bash/{n++;p=(n==1);next} /^```/{p=0} p' "$f" > ../first.sh; cat ../first.sh; bash ../first.sh | head -5
-          grep '^version' "$HOME/.creative-workshop/interfaces/interface-mcp/machine.yaml"
-          echo "again, as an existing user on the old version"
-          git -C "$HOME/.creative-workshop" fetch -q --depth 1 origin tag v0.1.0; git -C "$HOME/.creative-workshop" fetch -q --unshallow || true
-          git -C "$HOME/.creative-workshop" reset -q --hard v0.1.0; grep '^version' "$HOME/.creative-workshop/interfaces/interface-mcp/machine.yaml"
-          bash ../first.sh | head -3; grep '^version' "$HOME/.creative-workshop/interfaces/interface-mcp/machine.yaml"
+      - shell: pwsh
+        run: |
+          mkdir project | Out-Null; cd project
+          npx --yes skills add imagine-art/CreativeWorkshop-for-Agents --skill creative-workshop --agent claude-code codex --yes | Select-Object -Last 5
+          $f = '.agents/skills/creative-workshop/SKILL.md'
+          $m = [regex]::Match((Get-Content -Raw $f), '(?s)```powershell\r?\n(.*?)```'); $m.Groups[1].Value | Set-Content ../first.ps1; Get-Content ../first.ps1
+          ../first.ps1 | Select-Object -First 4
+          $v = "$HOME/.creative-workshop/interfaces/interface-mcp/machine.yaml"
+          echo "NEW USER: $(Select-String '^version' $v)"
+          git -C "$HOME/.creative-workshop" fetch -q --unshallow --tags; git -C "$HOME/.creative-workshop" reset -q --hard v0.1.0
+          echo "OLD COPY: $(Select-String '^version' $v)"
+          ../first.ps1 | Select-Object -First 4
+          echo "AFTER THE SKILL: $(Select-String '^version' $v)"
