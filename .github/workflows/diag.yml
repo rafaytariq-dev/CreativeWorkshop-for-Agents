@@ -13,3 +13,21 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: bin/cw search blur >/dev/null; bin/cw add ${{ matrix.tool }}
       - run: .cw/envs/${{ matrix.tool }}/bin/python -I -X utf8 providers/${{ matrix.tool }}/tests/test_adapter.py
+  install:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, windows-latest] } }
+    name: new user with npx (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env: { DISABLE_TELEMETRY: "1" }
+    defaults: { run: { shell: bash } }
+    steps:
+      - run: |
+          mkdir project && cd project
+          npx --yes skills add imagine-art/CreativeWorkshop-for-Agents --skill creative-workshop --agent claude-code codex --yes
+          f=$(find -L . -name SKILL.md | head -1); echo "skill: $f, updates itself: $(grep -c 'cw-sync' "$f")"
+          awk '/^```bash/{n++;p=(n==1);next} /^```/{p=0} p' "$f" > ../first.sh; cat ../first.sh; bash ../first.sh | head -5
+          grep '^version' "$HOME/.creative-workshop/interfaces/interface-mcp/machine.yaml"
+          echo "again, as an existing user on the old version"
+          git -C "$HOME/.creative-workshop" fetch -q --depth 1 origin tag v0.1.0; git -C "$HOME/.creative-workshop" fetch -q --unshallow || true
+          git -C "$HOME/.creative-workshop" reset -q --hard v0.1.0; grep '^version' "$HOME/.creative-workshop/interfaces/interface-mcp/machine.yaml"
+          bash ../first.sh | head -3; grep '^version' "$HOME/.creative-workshop/interfaces/interface-mcp/machine.yaml"
