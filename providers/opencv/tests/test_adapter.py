@@ -38,6 +38,15 @@ def ask(path, **settings):
             return json.load(f)
 
 
+def pictures(path, size):
+    """Every frame, with the colours it was saved with. OpenCV's own reader darkens them, by more on ARM processors."""
+    import numpy as np
+    import surface
+    raw = subprocess.run([surface.ffmpeg(), "-v", "error", "-i", path, *surface.EXACT, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+                         capture_output=True, check=True).stdout
+    return list(np.frombuffer(raw, np.uint8).reshape(-1, size[1], size[0], 3))
+
+
 class ReplaceSurface(unittest.TestCase):
     """A sign whose wrong lettering keeps changing, on a wall seen by a moving camera, with someone walking past."""
     SIZE, COUNT, FPS = (480, 270), 30, 15
@@ -100,15 +109,7 @@ class ReplaceSurface(unittest.TestCase):
             self.assertEqual(os.listdir(out.name), [])
             return reply["error"]["data"], None
         video = reply["result"]["outputs"]["video"]
-        import cv2
-        capture, frames = cv2.VideoCapture(video["path"]), []
-        while True:
-            ok, picture = capture.read()
-            if not ok:
-                break
-            frames.append(picture)
-        capture.release()
-        return video, frames
+        return video, pictures(video["path"], self.SIZE)
 
     def test_artwork_covers_the_sign_and_stays_behind_people(self):
         import cv2
@@ -353,11 +354,7 @@ class RemoveObject(unittest.TestCase):
             return reply["error"]["data"], []
         self.assertEqual(os.listdir(out.name), ["video.mp4"])
         result = reply["result"]["outputs"]["video"]
-        capture, frames = cv2.VideoCapture(result["path"]), []
-        while (read := capture.read())[0]:
-            frames.append(read[1])
-        capture.release()
-        return result, frames
+        return result, pictures(result["path"], (result["props"]["width"], result["props"]["height"]))
 
     def test_the_real_background_comes_back(self):
         video, empty, where, box = self.shot("walk.avi")

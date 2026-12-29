@@ -187,8 +187,8 @@ class TextBehind(unittest.TestCase):
         subprocess.run([matting.ffmpeg(), "-y", "-v", "error", *map(str, args)], check=True)
 
     def picture(self, path):
-        raw = subprocess.run([matting.ffmpeg(), "-v", "error", "-i", str(path), "-frames:v", "1", "-f", "rawvideo",
-                              "-pix_fmt", "rgb24", "-"], check=True, capture_output=True).stdout
+        raw = subprocess.run([matting.ffmpeg(), "-v", "error", "-i", str(path), "-frames:v", "1", "-sws_flags",
+                              "bicubic+accurate_rnd+full_chroma_int+full_chroma_inp", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], check=True, capture_output=True).stdout
         return np.frombuffer(raw, np.uint8).reshape(270, 480, 3).astype(float)
 
     def test_colours_stay_the_same_away_from_the_title(self):

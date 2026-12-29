@@ -30,9 +30,12 @@ class Repaint:
         self.graph = av.filter.Graph()
         source = self.graph.add_buffer(width=width, height=height, format=before, time_base=Fraction(1, 1000))
         scale = self.graph.add("scale", f"{options}:flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp")
-        shape = self.graph.add("format", after)
-        sink = self.graph.add("buffersink")
-        for one, two in ((source, scale), (scale, shape), (shape, sink)):
+        steps = [source, scale]
+        if "out_range=pc" in options:       # going straight to 8 bits rounds full-range colours down
+            steps += [self.graph.add("format", after + "10le"),
+                      self.graph.add("scale", "in_range=pc:out_range=pc:flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp")]
+        steps += [self.graph.add("format", after), self.graph.add("buffersink")]
+        for one, two in zip(steps, steps[1:]):
             one.link_to(two)
         self.graph.configure()
 

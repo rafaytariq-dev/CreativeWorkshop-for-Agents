@@ -2128,7 +2128,7 @@ class FFmpegAdapterTests(unittest.TestCase):
 
     def assertSquare(self, box):
         self.assertGreater(box[1], 20)
-        self.assertAlmostEqual(box[0] / box[1], 1, delta=0.05)
+        self.assertLessEqual(abs(box[0] - box[1]), max(2, 0.05 * box[1]))      # each side may round to the next pixel
 
     def test_joined_clips_keep_the_shape_of_non_square_pixels(self):
         wide = self.wide_clip()
