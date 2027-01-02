@@ -7,6 +7,7 @@ from array import array
 from contextlib import contextmanager
 
 from PIL import ExifTags, Image, ImageFont
+from PIL.PngImagePlugin import PngInfo
 
 NOTO_SANS = os.path.join(os.environ.get("CW_FILES_DIR") or os.path.join(sys.prefix, "files"), "NotoSans.ttf")
 
@@ -23,6 +24,71 @@ def _resolution(image):
     if not (1 < across < 65536 and 1 < down < 65536):       # 0 or 1 stands for "unknown" in many files
         return None
     return (down, across) if image.getexif().get(ExifTags.Base.Orientation, 1) in (5, 6, 7, 8) else (across, down)
+
+
+# What an edited photo keeps: its title, who made it, what it shows and when. The rest of the EXIF data stays behind: the
+# place, the camera and its serial number, and the preview and orientation, which no longer fit.
+CREDIT_TAGS = (ExifTags.Base.DocumentName, ExifTags.Base.ImageDescription, ExifTags.Base.Artist, ExifTags.Base.Copyright,
+               ExifTags.Base.DateTime, ExifTags.Base.XPTitle, ExifTags.Base.XPComment, ExifTags.Base.XPAuthor,
+               ExifTags.Base.XPKeywords, ExifTags.Base.XPSubject)
+DATE_TAGS = (ExifTags.Base.DateTimeOriginal, ExifTags.Base.DateTimeDigitized, ExifTags.Base.OffsetTime,
+             ExifTags.Base.OffsetTimeOriginal, ExifTags.Base.OffsetTimeDigitized, ExifTags.Base.SubsecTime,
+             ExifTags.Base.SubsecTimeOriginal, ExifTags.Base.SubsecTimeDigitized)
+# The same in the text of a PNG
+PNG_CREDITS = {"Title": ExifTags.Base.DocumentName, "Description": ExifTags.Base.ImageDescription,
+               "Author": ExifTags.Base.Artist, "Copyright": ExifTags.Base.Copyright, "Creation Time": None}
+
+
+def _credits(image):
+    """Who made a picture, what it shows and when, as (EXIF tags, EXIF dates, PNG text).
+
+    Ask before the pixels load, like _resolution.
+    """
+    def filled(tags, wanted):
+        found = {}
+        for tag in wanted:
+            value = tags.get(tag)
+            if isinstance(value, str):          # Pillow reads these letters as Latin-1, whatever they are
+                value = value.encode("latin-1", "replace")
+            if isinstance(value, bytes) and value.strip(b" \0"):
+                found[tag] = value
+        return found
+
+    try:
+        exif = image.getexif()
+        tags, dates = filled(exif, CREDIT_TAGS), filled(exif.get_ifd(ExifTags.IFD.Exif), DATE_TAGS)
+    except Exception:       # damaged details are no reason to refuse the picture
+        tags, dates = {}, {}
+    written = image.text if image.format == "PNG" else {}       # this loads the pixels: some text comes after them
+    text = {key: str(written[key]) for key in PNG_CREDITS if written.get(key)}
+    return tags, dates, text
+
+
+def _credit_options(credits, fmt):
+    """The options that make Pillow write these credits."""
+    tags, dates, text = credits or ({}, {}, {})
+    options = {}
+    if fmt == "png" and text:
+        options["pnginfo"] = PngInfo()
+        for key, value in text.items():
+            options["pnginfo"].add_text(key, value)
+    elif text:
+        tags = {PNG_CREDITS[key]: value.encode() for key, value in text.items() if PNG_CREDITS[key]} | tags
+    while tags or dates:
+        exif = Image.Exif()
+        exif.update(tags)
+        if dates:
+            # As text, or Pillow marks them as binary data. Without the entry for the group, a TIFF would lose them.
+            exif.get_ifd(ExifTags.IFD.Exif).update({tag: value.decode("latin-1") for tag, value in dates.items()})
+            exif[ExifTags.IFD.Exif] = 0
+        if fmt != "jpeg" or len(exif.tobytes()) <= 65533:
+            options["exif"] = exif
+            break
+        if not tags:
+            break
+        longest = max(tags, key=lambda tag: len(tags[tag]))         # a JPEG has no room for all of it
+        tags = {tag: value for tag, value in tags.items() if tag != longest}
+    return options
 
 
 def _several_frames(image):
@@ -72,6 +138,7 @@ def _open(ref, *, require_single_frame=False):
         info["depth_loss"] = fmt in ("PNG", "TIFF") and im.mode != "I" and not im.mode.startswith("I;16") and any(
             isinstance(kind, str) and ";16" in kind for kind in stored)
         info["resolution"] = _resolution(im)
+        info["credits"] = _credits(im)
         im.load()
         copied = im.copy()
         copied.format = fmt

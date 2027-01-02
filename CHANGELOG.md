@@ -28,6 +28,7 @@
 - Reverb, echo and chorus no longer cut the peaks of loud music off flat, which crackles.
 - Finding faces and converting documents work on Windows when the folder has letters outside English, such as `C:\Users\José`.
 - Converting older web pages keeps their text when they name an encoding such as `windows-1251` or `Shift_JIS`. Russian, Japanese, Arabic and other text became unreadable before, without a warning.
+- Editing or converting a photo keeps its title, author, copyright, description and dates. They were lost before. The place where it was taken and the details of the camera are still left out.
 
 ## 0.2.0 (2026-12-29)
 

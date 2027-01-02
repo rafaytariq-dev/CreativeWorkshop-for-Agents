@@ -17,6 +17,7 @@ import zipfile
 import zlib
 
 from PIL import Image, ImageChops, ImageCms, ImageDraw, ImageEnhance, ImageFont, ImageOps, ImageStat
+from PIL.PngImagePlugin import PngInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_sheet_panels import SheetPanelsTest  # noqa: E402,F401
@@ -315,6 +316,90 @@ class Adapter(unittest.TestCase):
             with self.subTest(capability=capability):
                 out = self.invoke(capability, settings, path=photo)["result"]["outputs"]["image"]
                 self.assertEqual(_open_copy(out["path"]).size, size)
+
+    def _credited(self, name, **options):
+        """A photo with the details a camera and a photographer leave in it."""
+        exif = Image.Exif()
+        exif.update({270: b"Lahore at night", 274: 6, 306: b"2026:05:02 09:00:00", 315: "José علی".encode(),
+                     33432: "© 2026 José".encode(), 271: b"Canon", 42033: b"SERIAL-1",
+                     40093: "José".encode("utf-16-le") + b"\0\0"})
+        exif.get_ifd(0x8769).update({36867: "2026:05:01 10:00:00", 36881: "+05:00", 42033: "SERIAL-2"})
+        exif.get_ifd(0x8825).update({1: b"N", 2: (31.0, 33.0, 0.0), 3: b"E", 4: (74.0, 20.0, 0.0)})
+        exif[0x8769] = exif[0x8825] = 0         # Pillow leaves these groups out of a TIFF unless they are listed
+        path = os.path.join(self.dir, name)
+        Image.new("RGB", (60, 40), (200, 90, 40)).save(path, exif=exif, **options)
+        return path
+
+    def _assert_credits(self, file):
+        with Image.open(file) as image:
+            exif = image.getexif()
+            details = exif.get_ifd(0x8769)
+            found = {tag: exif[tag].encode("latin-1").decode() for tag in (270, 306, 315, 33432)}
+            self.assertEqual(found, {270: "Lahore at night", 306: "2026:05:02 09:00:00", 315: "José علی",
+                                     33432: "© 2026 José"})
+            self.assertEqual(exif[40093], "José".encode("utf-16-le") + b"\0\0")
+            self.assertEqual(details, {36867: "2026:05:01 10:00:00", 36881: "+05:00"})
+            # Neither the place, the camera nor a turn that is already done
+            self.assertFalse({34853, 271, 274, 42033} & set(exif))
+            self.assertNotIn(b"SERIAL", image.info.get("exif", b""))
+
+    def test_edited_photos_keep_who_made_them_and_when(self):
+        for source in ("photo.jpg", "photo.webp", "photo.png", "photo.tiff"):
+            path = self._credited(source)
+            jobs = [("image.geometry.crop", {"box": "0,0,20,20"}),
+                    ("image.adjust.grayscale", {}), ("image.composite.watermark", {"text": "draft"}),
+                    ("image.composite.grid", {}), ("image.color.convert-profile", {"target": "lab"}),
+                    ("image.composite.print-sheet", {})]
+            jobs += [("image.format.convert", {"format": fmt, "quality": 90}) for fmt in ("png", "jpeg", "webp", "tiff")]
+            for capability, settings in jobs:
+                with self.subTest(source=source, capability=capability, settings=settings):
+                    self._assert_credits(self.invoke(capability, settings, path)["result"]["outputs"]["image"]["path"])
+
+    def test_tiles_keep_who_made_the_photo(self):
+        out = self.invoke("image.geometry.slice", {"columns": 2, "rows": 1, "format": "jpeg"}, self._credited("photo.jpg"))
+        with zipfile.ZipFile(out["result"]["outputs"]["archive"]["path"]) as tiles:
+            for name in ("tile_r1_c1.jpg", "tile_r1_c2.jpg"):
+                self._assert_credits(io.BytesIO(tiles.read(name)))
+
+    def test_grid_of_several_photos_names_no_photographer(self):
+        first, second = self._credited("first.jpg"), os.path.join(self.dir, "second.png")
+        Image.new("RGB", (60, 40), "blue").save(second)
+        out = self.invoke("image.composite.grid", {"extra_images": second}, first)
+        with Image.open(out["result"]["outputs"]["image"]["path"]) as grid:
+            self.assertFalse(dict(grid.getexif()))
+
+    def test_png_text_tags_survive_an_edit(self):
+        tags = {"Title": "Night", "Author": "José علی", "Copyright": "© José", "Description": "Lahore"}
+        info = PngInfo()
+        for key, value in (tags | {"parameters": "a secret prompt"}).items():
+            info.add_text(key, value)
+        path = os.path.join(self.dir, "tagged.png")
+        Image.new("RGB", (30, 20), "red").save(path, pnginfo=info)
+        out = self.invoke("image.geometry.flip", {"direction": "horizontal"}, path)
+        with Image.open(out["result"]["outputs"]["image"]["path"]) as image:
+            self.assertEqual(image.text, tags)
+        out = self.invoke("image.format.convert", {"format": "jpeg", "quality": 90}, path)
+        with Image.open(out["result"]["outputs"]["image"]["path"]) as image:
+            exif = image.getexif()
+            self.assertEqual([exif[tag].encode("latin-1").decode() for tag in (269, 315, 33432, 270)], list(tags.values()))
+
+    def test_odd_photo_details_do_not_stop_an_edit(self):
+        long = PngInfo()
+        long.add_text("Author", "José")
+        long.add_text("Description", "x" * 70000)       # more than a JPEG has room for
+        path = os.path.join(self.dir, "long.png")
+        Image.new("RGB", (30, 20), "red").save(path, pnginfo=long)
+        out = self.invoke("image.format.convert", {"format": "jpeg", "quality": 90}, path)
+        with Image.open(out["result"]["outputs"]["image"]["path"]) as image:
+            self.assertEqual(image.getexif()[315].encode("latin-1").decode(), "José")
+            self.assertNotIn(270, image.getexif())
+        blank = Image.Exif()
+        blank.update({270: b"   ", 315: b""})      # what some cameras write when nothing was filled in
+        path = os.path.join(self.dir, "blank.jpg")
+        Image.new("RGB", (30, 20), "red").save(path, exif=blank)
+        out = self.invoke("image.adjust.invert", {}, path)
+        with Image.open(out["result"]["outputs"]["image"]["path"]) as image:
+            self.assertNotIn("exif", image.info)
 
     def test_exif_orientation_is_applied_to_reports_and_frames(self):
         exif = Image.Exif()

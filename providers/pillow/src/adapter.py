@@ -35,7 +35,7 @@ from PIL import (
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dither as dither_mod  # noqa: E402
 import duotone as duotone_mod  # noqa: E402
-from image_inputs import _float_to_16bit, _int_to_16bit, _open, _plain_16bit, _reading, _several_frames, _text_font, _to_8bit  # noqa: E402
+from image_inputs import _credit_options, _float_to_16bit, _int_to_16bit, _open, _plain_16bit, _reading, _several_frames, _text_font, _to_8bit  # noqa: E402
 from brand_kit import design_brand_apply_kit, design_brand_extract_kit  # noqa: E402
 import jigsaw  # noqa: E402
 from print_sheet import print_sheet  # noqa: E402
@@ -104,7 +104,7 @@ def _profile_options(image, fmt):
     return {"icc_profile": profile} if profile else {}
 
 
-def _save(image, output_dir, fmt="png", quality=90, name="image", resolution=None):
+def _save(image, output_dir, fmt="png", quality=90, name="image", resolution=None, credits=None):
     path = os.path.join(output_dir, f"{name}.{'jpg' if fmt == 'jpeg' else fmt}")
     options = _profile_options(image, fmt)
     image = _for_export(image, fmt)
@@ -114,6 +114,7 @@ def _save(image, output_dir, fmt="png", quality=90, name="image", resolution=Non
         options["quality"] = quality
     if resolution and fmt != "webp":        # WebP has no place for it
         options["dpi"] = resolution
+    options |= _credit_options(credits, fmt)
     image.save(path, fmt.upper(), **options)
     return {"path": path, "format": fmt, "props": _props(image, fmt)}
 
@@ -1517,17 +1518,18 @@ def composite_grid(image, s):
     return canvas
 
 
-def _write_tile(archive, name, tile, fmt, resolution=None):
+def _write_tile(archive, name, tile, fmt, resolution=None, credits=None):
     buf = io.BytesIO()
     options = _profile_options(tile, fmt)
     if resolution and fmt != "webp":
         options["dpi"] = resolution
+    options |= _credit_options(credits, fmt)
     _for_export(tile, fmt).save(buf, fmt.upper(), **options)
     info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
     archive.writestr(info, buf.getvalue())
 
 
-def geometry_slice(image, s, output_dir, resolution=None):
+def geometry_slice(image, s, output_dir, resolution=None, credits=None):
     cols = max(1, int(s.get("columns", 2)))
     rows = max(1, int(s.get("rows", 2)))
     fmt = str(s.get("format", "png")).lower()
@@ -1546,7 +1548,7 @@ def geometry_slice(image, s, output_dir, resolution=None):
                 x1 = round((c_i + 1) * w / cols)
                 tile = image.crop((x0, y0, x1, y1))
                 name = f"tile_r{r_i + 1}_c{c_i + 1}.{ext}"
-                _write_tile(zf, name, tile, fmt, resolution)
+                _write_tile(zf, name, tile, fmt, resolution, credits)
                 tiles.append({"file": name, "row": r_i + 1, "col": c_i + 1, "width": tile.width, "height": tile.height})
         info = zipfile.ZipInfo("manifest.json", date_time=(2020, 1, 1, 0, 0, 0))
         zf.writestr(info, json.dumps({"columns": cols, "rows": rows, "tiles": tiles}, indent=2).encode("utf-8"))
@@ -2320,6 +2322,7 @@ def invoke(params):
     # The outputs carry no orientation tag, so turn the pixels the way viewers show them.
     image = ImageOps.exif_transpose(image)
     resolution = image.info.pop("resolution", None)
+    credits = image.info.pop("credits", None)
     keeps_depth = capability in KEEPS_16_BIT or capability == "animation.sprite.unpack" or (
         capability == "image.format.convert" and settings["format"] in ("png", "tiff")) or (
         capability == "image.geometry.slice" and settings.get("format", "png") == "png")
@@ -2356,13 +2359,16 @@ def invoke(params):
             # Only a quarter turn that is not cropped again swaps the sides. In between, uneven pixels fit neither way.
             across, down = resolution
             resolution = resolution if across == down else (down, across) if settings["degrees"] % 90 == 0 else None
-        return {"outputs": {"image": _save(result, output_dir, fmt, resolution=resolution)}}
+        if capability == "image.composite.grid" and _split_paths(str(settings.get("extra_images") or "")):
+            credits = None          # several photos, which can be by different people
+        return {"outputs": {"image": _save(result, output_dir, fmt, resolution=resolution, credits=credits)}}
 
     if capability == "image.format.convert":
-        return {"outputs": {"image": _save(image, output_dir, settings["format"], settings["quality"], resolution=resolution)}}
+        return {"outputs": {"image": _save(image, output_dir, settings["format"], settings["quality"],
+                                           resolution=resolution, credits=credits)}}
 
     if capability == "image.geometry.slice":
-        return {"outputs": {"archive": geometry_slice(image, settings, output_dir, resolution)}}
+        return {"outputs": {"archive": geometry_slice(image, settings, output_dir, resolution, credits)}}
 
     if capability == "animation.sprite.unpack":
         return {"outputs": {"frames": sprite_unpack(image, params["inputs"]["atlas"]["path"], output_dir)}}
@@ -2371,7 +2377,7 @@ def invoke(params):
         sheet, dpi, facts = print_sheet(_to_rgb(image), settings)
         if _rgb_profile(image):
             sheet.info["icc_profile"] = _rgb_profile(image)
-        made = _save(sheet, output_dir, resolution=(dpi, dpi))
+        made = _save(sheet, output_dir, resolution=(dpi, dpi), credits=credits)
         made["props"].update(facts)
         return {"outputs": {"image": made}}
 
